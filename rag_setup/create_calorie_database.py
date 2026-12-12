@@ -1,59 +1,83 @@
-"""
-Script to convert calories.csv to text format for RAG database.
-Reads the CSV and creates formatted text documents for each food item.
-"""
 
-import pandas as pd
+from openai import OpenAI
 from pathlib import Path
+from dotenv import load_dotenv
+import os
+
+load_dotenv()
+
+llm = OpenAI(api_key=os.getenv("OPENAI_API_KEY"))
 
 
-def create_calorie_text_database(csv_path: str, output_path: str):
+def setup_food_agent():
     """
-    Convert nutrition CSV into a text file with formatted documents.
-    Each food item becomes a formatted text entry.
+    Initialize Food Agent using calorie text database.
     """
-    # Read the CSV
-    df = pd.read_csv(csv_path)
 
-    documents = []
+    # Load nutrition database
+    project_dir = Path(__file__).resolve().parent.parent
+    file_path = project_dir / "data" / "calorie_database.txt"
 
-    for index, row in df.iterrows():
-        # Clean up the calorie and kJ values
-        cals = str(row['Cals_per100grams']).replace(' cal', '')
-        kj = str(row['KJ_per100grams']).replace(' kJ', '')
+    with open(file_path, "r", encoding="utf-8") as f:
+        documents = f.read().split("\n\n---\n\n")
 
-        # Create rich document text for semantic search
-        document_text = f"""Food: {row['FoodItem']}
-Category: {row['FoodCategory']}
-Nutritional Information:
-- Calories: {cals} per 100g
-- Energy: {kj} kJ per 100g
-- Serving size reference: {row['per100grams']}
+    def food_agent(query: str):
+        """
+        Retrieve food information and generate an answer.
+        """
 
-This is a {row['FoodCategory'].lower()} food item that provides {cals} calories per 100 grams."""
+        # Retrieve relevant documents
+        keywords = [
+            word.lower()
+            for word in query.split()
+            if len(word) > 2
+        ]
 
-        documents.append(document_text)
+        relevant_docs = [
+            doc for doc in documents
+            if any(word in doc.lower() for word in keywords)
+        ][:3]
 
-    # Write all documents to the output file
-    with open(output_path, 'w', encoding='utf-8') as f:
-        for i, doc in enumerate(documents):
-            f.write(doc)
-            # Add separator between documents (except for the last one)
-            if i < len(documents) - 1:
-                f.write('\n\n---\n\n')
+        if not relevant_docs:
+            return "No relevant food information found."
 
-    print(f"Successfully created {output_path}")
-    print(f"Converted {len(documents)} food items from {csv_path}")
-    return len(documents)
+        context = "\n\n".join(relevant_docs)
+
+        # Generate nutrition response
+        response = llm.chat.completions.create(
+            model=os.getenv("OPENAI_MODEL"),
+            messages=[
+                {
+                    "role": "system",
+                    "content": """
+                    You are a Food Nutrition Agent.
+                    Answer using the provided nutrition database.
+                    Explain calories and energy per 100 grams.
+                    Do not invent nutritional values.
+                    If information is unavailable, say so.
+                    """
+                },
+                {
+                    "role": "user",
+                    "content": f"""
+                    Question: {query}
+
+                    Nutrition Data:
+                    {context}
+
+                    Provide a clear and helpful answer.
+                    """
+                }
+            ]
+        )
+
+        return response.choices[0].message.content
+
+    return food_agent
 
 
-if __name__ == "__main__":
-    # Define paths
-    script_dir = Path(__file__).parent
-    csv_path = script_dir.parent / "data" / "calories.csv"
-    output_path = script_dir.parent / "data" / "calorie_database.txt"
+# Initialize Food Agent
+agent = setup_food_agent()
 
-    # Create the text database
-    num_items = create_calorie_text_database(str(csv_path), str(output_path))
-    print(f"\nOutput file location: {output_path}")
-    print(f"Total items processed: {num_items}")
+# Test Food Agent
+print(agent("Tell me about banana nutrition"))
